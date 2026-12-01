@@ -53,7 +53,7 @@ BarWidget {
   readonly property bool soundsOn: flag("sounds", true)
   // Live tab order: "waiting" (waiting for you first) or "active" (working first).
   readonly property string liveOrder: String(setting("liveOrder", "waiting")).toLowerCase() === "active" ? "active" : "waiting"
-  onLiveOrderChanged: sessions = Model.sortSessions(sessions, liveOrder)
+  onLiveOrderChanged: { sessions = Model.sortSessions(sessions, liveOrder); syncSessionRows(sessions) }
   readonly property string soundFinished: String(setting("soundFinished", "claude"))
   readonly property string soundNeedsYou: String(setting("soundNeedsYou", "claude"))
   readonly property string soundWarning: String(setting("soundWarning", "claude"))
