@@ -7,6 +7,12 @@ Subcommands (each prints exactly one JSON document and exits 0):
   usage [--force]     plan limits from the OAuth usage endpoint (cached, rate-limit aware)
   status              status.claude.com summary (cached 5 minutes)
   inventory           installed plugins, personal skills and MCP servers (read-only)
+  jobs [days]         background jobs
+  version             installed and latest Claude Code
+  health              sign-in state and MCP servers needing auth
+  snapshot            sessions, usage, scan, jobs, health, status and version in one document,
+                      with a "protocol" number for remote clients (see README, "Remote clients")
+  protocol            just the protocol number
 
 Everything is read-only with respect to Claude Code. The helper writes only
 its own cache in ~/.cache/claude-pulse/. It never refreshes or rewrites the
@@ -16,8 +22,10 @@ would log the CLI out.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import glob
+import io
 import json
 import os
 import re
@@ -916,6 +924,34 @@ def cmd_inventory():
     out({"ok": True, "plugins": plugins, "skills": skills, "mcp": mcp})
 
 
+# ---------------------------------------------------------------- snapshot (for remote clients)
+
+# Version of the JSON contract of `snapshot`. Bump the number when a field is removed
+# or changes meaning; adding fields does not change it.
+PROTOCOL = 1
+
+
+def capture(fn, *args):
+    """Run a cmd_* function and return the JSON document it printed."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        fn(*args)
+    return json.loads(buf.getvalue() or "null")
+
+
+def cmd_snapshot():
+    """Everything a remote client needs in one call, reusing the other commands (and their caches)."""
+    parts = (("sessions", cmd_sessions), ("usage", lambda: cmd_usage(False)), ("scan", cmd_scan),
+             ("jobs", cmd_jobs), ("health", cmd_health), ("status", cmd_status), ("version", cmd_version))
+    snap = {"ok": True, "protocol": PROTOCOL, "now": time.time()}
+    for key, fn in parts:
+        try:
+            snap[key] = capture(fn)
+        except Exception as e:  # one failing part must not hide the others
+            snap[key] = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    out(snap)
+
+
 # ---------------------------------------------------------------- main
 
 def main(argv):
@@ -943,8 +979,12 @@ def main(argv):
             cmd_version()
         elif cmd == "health":
             cmd_health()
+        elif cmd == "snapshot":
+            cmd_snapshot()
+        elif cmd == "protocol":
+            out({"ok": True, "protocol": PROTOCOL})
         else:
-            out({"ok": False, "error": "usage: claude-pulse-helper sessions|scan|usage|status|inventory|jobs|version|health"})
+            out({"ok": False, "error": "usage: claude-pulse-helper sessions|scan|usage|status|inventory|jobs|version|health|snapshot|protocol"})
     except Exception as e:  # never break the bar: errors are data
         out({"ok": False, "error": f"{type(e).__name__}: {e}"})
     return 0

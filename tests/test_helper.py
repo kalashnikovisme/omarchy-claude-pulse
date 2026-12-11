@@ -237,3 +237,26 @@ class SafetyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SnapshotTest(unittest.TestCase):
+    def test_snapshot_has_protocol_and_all_parts_even_when_one_fails(self):
+        def boom():
+            raise RuntimeError("offline")
+        saved = {n: getattr(H, n) for n in ("cmd_sessions", "cmd_usage", "cmd_scan", "cmd_jobs", "cmd_health", "cmd_status", "cmd_version")}
+        try:
+            for n in saved:
+                setattr(H, n, (lambda n=n: H.out({"ok": True, "part": n})) if n != "cmd_usage" else (lambda force=False: H.out({"ok": True, "part": "usage"})))
+            H.cmd_status = boom
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                H.cmd_snapshot()
+            snap = json.loads(buf.getvalue())
+        finally:
+            for n, f in saved.items():
+                setattr(H, n, f)
+        self.assertEqual(snap["protocol"], H.PROTOCOL)
+        self.assertEqual(snap["sessions"]["part"], "cmd_sessions")
+        self.assertFalse(snap["status"]["ok"])
+        self.assertIn("offline", snap["status"]["error"])
+        self.assertEqual({"sessions", "usage", "scan", "jobs", "health", "status", "version"} - set(snap), set())
