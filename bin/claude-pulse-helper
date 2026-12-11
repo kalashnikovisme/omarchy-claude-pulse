@@ -939,12 +939,15 @@ def capture(fn, *args):
     return json.loads(buf.getvalue() or "null")
 
 
-def cmd_snapshot():
-    """Everything a remote client needs in one call, reusing the other commands (and their caches)."""
+def cmd_snapshot(skip=()):
+    """Everything a remote client needs in one call, reusing the other commands (and their caches).
+    `snapshot --skip scan` leaves the (slow) transcript scan out for clients that cache it themselves."""
     parts = (("sessions", cmd_sessions), ("usage", lambda: cmd_usage(False)), ("scan", cmd_scan),
              ("jobs", cmd_jobs), ("health", cmd_health), ("status", cmd_status), ("version", cmd_version))
     snap = {"ok": True, "protocol": PROTOCOL, "now": time.time()}
     for key, fn in parts:
+        if key in skip:
+            continue
         try:
             snap[key] = capture(fn)
         except Exception as e:  # one failing part must not hide the others
@@ -980,7 +983,7 @@ def main(argv):
         elif cmd == "health":
             cmd_health()
         elif cmd == "snapshot":
-            cmd_snapshot()
+            cmd_snapshot({a for a in argv[3:] if argv[2:3] == ["--skip"]} if len(argv) > 2 else ())
         elif cmd == "protocol":
             out({"ok": True, "protocol": PROTOCOL})
         else:

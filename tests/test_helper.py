@@ -260,3 +260,20 @@ class SnapshotTest(unittest.TestCase):
         self.assertFalse(snap["status"]["ok"])
         self.assertIn("offline", snap["status"]["error"])
         self.assertEqual({"sessions", "usage", "scan", "jobs", "health", "status", "version"} - set(snap), set())
+
+
+class SnapshotSkipTest(unittest.TestCase):
+    def test_skip_leaves_the_part_out(self):
+        saved = {n: getattr(H, n) for n in ("cmd_sessions", "cmd_usage", "cmd_scan", "cmd_jobs", "cmd_health", "cmd_status", "cmd_version")}
+        try:
+            for n in saved:
+                setattr(H, n, (lambda force=False: H.out({"ok": True})) if n == "cmd_usage" else (lambda: H.out({"ok": True})))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                H.cmd_snapshot({"scan"})
+            snap = json.loads(buf.getvalue())
+        finally:
+            for n, f in saved.items():
+                setattr(H, n, f)
+        self.assertNotIn("scan", snap)
+        self.assertIn("sessions", snap)
