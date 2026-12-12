@@ -237,3 +237,86 @@ class SafetyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SnapshotTest(unittest.TestCase):
+    def test_snapshot_has_protocol_and_all_parts_even_when_one_fails(self):
+        def boom():
+            raise RuntimeError("offline")
+        saved = {n: getattr(H, n) for n in ("cmd_sessions", "cmd_usage", "cmd_scan", "cmd_jobs", "cmd_health", "cmd_status", "cmd_version", "cmd_pins", "cmd_inventory")}
+        try:
+            for n in saved:
+                setattr(H, n, (lambda n=n: H.out({"ok": True, "part": n})) if n != "cmd_usage" else (lambda force=False: H.out({"ok": True, "part": "usage"})))
+            H.cmd_status = boom
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                H.cmd_snapshot()
+            snap = json.loads(buf.getvalue())
+        finally:
+            for n, f in saved.items():
+                setattr(H, n, f)
+        self.assertEqual(snap["protocol"], H.PROTOCOL)
+        self.assertEqual(snap["sessions"]["part"], "cmd_sessions")
+        self.assertFalse(snap["status"]["ok"])
+        self.assertIn("offline", snap["status"]["error"])
+        self.assertEqual({"sessions", "usage", "scan", "jobs", "health", "status", "version", "pins", "inventory"} - set(snap), set())
+
+
+class SnapshotSkipTest(unittest.TestCase):
+    def test_skip_leaves_the_part_out(self):
+        saved = {n: getattr(H, n) for n in ("cmd_sessions", "cmd_usage", "cmd_scan", "cmd_jobs", "cmd_health", "cmd_status", "cmd_version", "cmd_pins", "cmd_inventory")}
+        try:
+            for n in saved:
+                setattr(H, n, (lambda force=False: H.out({"ok": True})) if n == "cmd_usage" else (lambda: H.out({"ok": True})))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                H.cmd_snapshot({"scan"})
+            snap = json.loads(buf.getvalue())
+        finally:
+            for n, f in saved.items():
+                setattr(H, n, f)
+        self.assertNotIn("scan", snap)
+        self.assertIn("sessions", snap)
+
+
+class PinsTest(unittest.TestCase):
+    def test_toggle_roundtrip_and_validation(self):
+        with tempfile.TemporaryDirectory() as d:
+            H.PINS_FILE = os.path.join(d, "state", "pins.json")
+            def run(arg=""):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    H.cmd_pins(arg)
+                return json.loads(buf.getvalue())
+            self.assertEqual(run()["pins"], [])
+            self.assertEqual(run(d)["pins"], [d])
+            self.assertEqual(run()["pins"], [d])
+            self.assertEqual(run(d)["pins"], [])
+            self.assertFalse(run("relative")["ok"])
+            self.assertFalse(run("/definitely/not/here")["ok"])
+
+
+class TmuxContextTest(unittest.TestCase):
+    def test_pane_found_by_ancestry_not_by_name(self):
+        import shutil
+        import subprocess
+        import time as _t
+        if not shutil.which("tmux"):
+            self.skipTest("no tmux")
+        with tempfile.TemporaryDirectory() as d:
+            sock = os.path.join(d, "t.sock")
+            subprocess.run(["tmux", "-S", sock, "new-session", "-d", "-s", "same-name", "sleep 30"], check=True)
+            subprocess.run(["tmux", "-S", sock, "new-session", "-d", "-s", "same-name2", "sleep 30"], check=True)
+            _t.sleep(0.4)
+            os.environ["CLAUDE_PULSE_TMUX_SOCKETS"] = sock
+            try:
+                panes = H.tmux_panes()
+                self.assertEqual(len(panes), 2)
+                target = [p for p in panes if p["name"] == "same-name2"][0]
+                ctx = H.tmux_context([999999, target["panePid"], 1], panes)
+                self.assertEqual(ctx["name"], "same-name2")
+                self.assertIsNone(H.tmux_context([999999, 1], panes))
+                self.assertRegex(ctx["pane"], r"^%\d+$")
+            finally:
+                os.environ.pop("CLAUDE_PULSE_TMUX_SOCKETS")
+                subprocess.run(["tmux", "-S", sock, "kill-server"], capture_output=True)

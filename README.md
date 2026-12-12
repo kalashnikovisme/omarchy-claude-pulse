@@ -340,3 +340,12 @@ Inspired by [claudebar](https://github.com/mryll/claudebar) (plan usage) and [om
 ## License
 
 [MIT](LICENSE)
+
+## Remote clients
+
+`bin/claude-pulse-helper` prints JSON and never needs QML, so other front ends can use it, for example a phone reaching your computer over SSH.
+
+- `claude-pulse-helper snapshot [--skip scan]` returns `sessions`, `usage`, `scan` (stats and recent sessions), `jobs`, `health`, `status`, `version`, `pins` and `inventory` in one document. Each part is the output of the command of the same name, so cached data and rate-limit handling are shared with the bar: many clients cost no extra requests to Anthropic. A failing part is reported as `{"ok": false, "error": ...}` and does not hide the others.
+- `claude-pulse-helper pins [folder]` lists the pinned project folders (the file the bar plugin keeps, `~/.local/state/claude-pulse/pins.json`) or toggles one; `snapshot` includes `pins` and `inventory`.
+- Each live session has `tmux`: `{socket, pane, window, session, name}` when its process runs inside a tmux pane (found by process ancestry), else `null`. The bar uses it to open a terminal attached to a session that has no window (for example one started detached).
+- The top-level `"protocol"` number (also from `claude-pulse-helper protocol`) is the version of this contract. It changes only when a field is removed or changes meaning; new fields can appear without a bump. Clients should refuse a protocol they do not know.

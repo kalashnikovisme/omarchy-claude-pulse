@@ -7,6 +7,12 @@ Subcommands (each prints exactly one JSON document and exits 0):
   usage [--force]     plan limits from the OAuth usage endpoint (cached, rate-limit aware)
   status              status.claude.com summary (cached 5 minutes)
   inventory           installed plugins, personal skills and MCP servers (read-only)
+  jobs [days]         background jobs
+  version             installed and latest Claude Code
+  health              sign-in state and MCP servers needing auth
+  snapshot            sessions, usage, scan, jobs, health, status and version in one document,
+                      with a "protocol" number for remote clients (see README, "Remote clients")
+  protocol            just the protocol number
 
 Everything is read-only with respect to Claude Code. The helper writes only
 its own cache in ~/.cache/claude-pulse/. It never refreshes or rewrites the
@@ -16,8 +22,10 @@ would log the CLI out.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import glob
+import io
 import json
 import os
 import re
@@ -440,9 +448,42 @@ def find_transcript(sid: str, cwd: str):
     return None, None
 
 
+def tmux_panes() -> list:
+    """Panes of every tmux server of this user: [{socket, panePid, pane, window, session, name}].
+    CLAUDE_PULSE_TMUX_SOCKETS (colon separated) overrides the socket search, for tests."""
+    import subprocess
+    env = os.environ.get("CLAUDE_PULSE_TMUX_SOCKETS")
+    socks = env.split(":") if env else glob.glob(os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}", "*"))
+    fmt = "|".join("#{%s}" % k for k in ("pane_pid", "pane_id", "window_id", "session_id", "session_name"))
+    panes = []
+    for sock in socks:
+        try:
+            r = subprocess.run(["tmux", "-S", sock, "list-panes", "-a", "-F", fmt], capture_output=True, text=True, timeout=3,
+                               env={**os.environ, "LC_ALL": "C.UTF-8"})
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if r.returncode != 0:
+            continue
+        for line in r.stdout.splitlines():
+            parts = line.split("|", 4)
+            if len(parts) == 5 and parts[0].isdigit() and re.fullmatch(r"%\d+", parts[1]) and re.fullmatch(r"@\d+", parts[2]) \
+                    and re.fullmatch(r"\$\d+", parts[3]):
+                panes.append({"socket": sock, "panePid": int(parts[0]), "pane": parts[1], "window": parts[2], "session": parts[3], "name": parts[4]})
+    return panes
+
+
+def tmux_context(chain: list, panes: list):
+    """The tmux pane a process runs in (verified by process ancestry, never by name or folder), else None."""
+    for pane in panes:
+        if pane["panePid"] in chain:
+            return pane
+    return None
+
+
 def cmd_sessions():
     rows = []
     cache = ScanCache()
+    panes = tmux_panes()
     try:
         for path in glob.glob(os.path.join(SESSIONS_DIR, "*.json")):
             d = read_json(path)
@@ -462,6 +503,7 @@ def cmd_sessions():
                 "startedAt": int(d.get("startedAt") or 0) / 1000,
                 "version": d.get("version") or "",
                 "chain": pid_chain(pid),
+                "tmux": tmux_context(pid_chain(pid), panes),
                 "title": "", "prompt": "", "model": "", "modelName": "", "branch": "",
                 "context": 0, "tokens": 0, "cost": 0.0, "turns": 0, "agentCalls": 0,
                 "models": [], "sub": {"running": 0, "done": 0, "tokens": 0, "cost": 0, "active": []},
@@ -916,6 +958,59 @@ def cmd_inventory():
     out({"ok": True, "plugins": plugins, "skills": skills, "mcp": mcp})
 
 
+# ---------------------------------------------------------------- pinned projects
+
+PINS_FILE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"), "claude-pulse", "pins.json")
+
+
+def read_pins() -> list:
+    pins = read_json(PINS_FILE, [])
+    return [p for p in pins if isinstance(p, str) and p.startswith("/")] if isinstance(pins, list) else []
+
+
+def cmd_pins(toggle: str = ""):
+    """`pins` lists the pinned project folders (the same file the bar plugin keeps); `pins <folder>` toggles one."""
+    pins = read_pins()
+    if toggle:
+        if not toggle.startswith("/") or not os.path.isdir(toggle):
+            return out({"ok": False, "error": "not an existing absolute folder"})
+        pins = [p for p in pins if p != toggle] if toggle in pins else pins + [toggle]
+        write_json(PINS_FILE, pins)
+    out({"ok": True, "pins": pins})
+
+
+# ---------------------------------------------------------------- snapshot (for remote clients)
+
+# Version of the JSON contract of `snapshot`. Bump the number when a field is removed
+# or changes meaning; adding fields does not change it.
+PROTOCOL = 1
+
+
+def capture(fn, *args):
+    """Run a cmd_* function and return the JSON document it printed."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        fn(*args)
+    return json.loads(buf.getvalue() or "null")
+
+
+def cmd_snapshot(skip=()):
+    """Everything a remote client needs in one call, reusing the other commands (and their caches).
+    `snapshot --skip scan` leaves the (slow) transcript scan out for clients that cache it themselves."""
+    parts = (("sessions", cmd_sessions), ("usage", lambda: cmd_usage(False)), ("scan", cmd_scan),
+             ("jobs", cmd_jobs), ("health", cmd_health), ("status", cmd_status), ("version", cmd_version), ("pins", cmd_pins),
+             ("inventory", cmd_inventory))
+    snap = {"ok": True, "protocol": PROTOCOL, "now": time.time()}
+    for key, fn in parts:
+        if key in skip:
+            continue
+        try:
+            snap[key] = capture(fn)
+        except Exception as e:  # one failing part must not hide the others
+            snap[key] = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    out(snap)
+
+
 # ---------------------------------------------------------------- main
 
 def main(argv):
@@ -943,8 +1038,14 @@ def main(argv):
             cmd_version()
         elif cmd == "health":
             cmd_health()
+        elif cmd == "snapshot":
+            cmd_snapshot({a for a in argv[3:] if argv[2:3] == ["--skip"]} if len(argv) > 2 else ())
+        elif cmd == "pins":
+            cmd_pins(argv[2] if len(argv) > 2 else "")
+        elif cmd == "protocol":
+            out({"ok": True, "protocol": PROTOCOL})
         else:
-            out({"ok": False, "error": "usage: claude-pulse-helper sessions|scan|usage|status|inventory|jobs|version|health"})
+            out({"ok": False, "error": "usage: claude-pulse-helper sessions|scan|usage|status|inventory|jobs|version|health|pins|snapshot|protocol"})
     except Exception as e:  # never break the bar: errors are data
         out({"ok": False, "error": f"{type(e).__name__}: {e}"})
     return 0

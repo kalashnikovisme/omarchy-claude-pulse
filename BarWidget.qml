@@ -477,6 +477,12 @@ BarWidget {
   function focusSession(s) {
     if (!s) return false
     var address = Model.windowFor(s, windows())
+    if (!/^0x[0-9a-f]+$/i.test(address) && s.tmux) {
+      // Started detached (for example from a phone): open a terminal attached to its tmux session.
+      Quickshell.execDetached(["xdg-terminal-exec", "tmux", "-S", s.tmux.socket, "attach-session", "-t", s.tmux.session])
+      close()
+      return true
+    }
     if (!/^0x[0-9a-f]+$/i.test(address)) {
       raiseAlert({ kind: "info", title: "No window found", project: s.project, body: "Couldn't find the terminal for " + s.project + " (pid " + s.pid + ")." })
       return false
