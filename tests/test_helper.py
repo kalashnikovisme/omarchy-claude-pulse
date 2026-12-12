@@ -317,6 +317,33 @@ class TmuxContextTest(unittest.TestCase):
                 self.assertEqual(ctx["name"], "same-name2")
                 self.assertIsNone(H.tmux_context([999999, 1], panes))
                 self.assertRegex(ctx["pane"], r"^%\d+$")
+                self.assertEqual(ctx["clients"], [])
             finally:
                 os.environ.pop("CLAUDE_PULSE_TMUX_SOCKETS")
+                subprocess.run(["tmux", "-S", sock, "kill-server"], capture_output=True)
+
+
+class TmuxClientTest(unittest.TestCase):
+    def test_attached_client_is_reported_with_its_session(self):
+        import shutil
+        import subprocess
+        import time as _t
+        if not shutil.which("tmux"):
+            self.skipTest("no tmux")
+        with tempfile.TemporaryDirectory() as d:
+            sock = os.path.join(d, "t.sock")
+            subprocess.run(["tmux", "-S", sock, "new-session", "-d", "-s", "a", "-x", "80", "-y", "24", "sleep 30"], check=True)
+            subprocess.run(["tmux", "-S", sock, "new-session", "-d", "-t", "a", "-s", "b"], check=True)
+            client = subprocess.Popen(["script", "-qfc", f"tmux -S {sock} attach -t =b", "/dev/null"],
+                                      stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            os.environ["CLAUDE_PULSE_TMUX_SOCKETS"] = sock
+            try:
+                _t.sleep(1.0)
+                panes = H.tmux_panes()
+                ctx = H.tmux_context([p["panePid"] for p in panes], panes)
+                self.assertEqual(len(ctx["clients"]), 1, ctx)
+                self.assertIn(ctx["clients"][0], H.client_chains(ctx))
+            finally:
+                os.environ.pop("CLAUDE_PULSE_TMUX_SOCKETS")
+                client.kill()
                 subprocess.run(["tmux", "-S", sock, "kill-server"], capture_output=True)

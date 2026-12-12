@@ -457,6 +457,16 @@ def tmux_panes() -> list:
     fmt = "|".join("#{%s}" % k for k in ("pane_pid", "pane_id", "window_id", "session_id", "session_name"))
     panes = []
     for sock in socks:
+        clients = {}
+        try:
+            c = subprocess.run(["tmux", "-S", sock, "list-clients", "-F", "#{client_activity}|#{client_pid}|#{session_name}"],
+                               capture_output=True, text=True, timeout=3, env={**os.environ, "LC_ALL": "C.UTF-8"})
+            rows = [l.split("|", 2) for l in c.stdout.splitlines()] if c.returncode == 0 else []
+            for act, cpid, sname in sorted((r for r in rows if len(r) == 3 and r[0].isdigit() and r[1].isdigit()),
+                                           key=lambda r: -int(r[0])):
+                clients.setdefault(sname, []).append(int(cpid))
+        except (OSError, subprocess.SubprocessError):
+            pass
         try:
             r = subprocess.run(["tmux", "-S", sock, "list-panes", "-a", "-F", fmt], capture_output=True, text=True, timeout=3,
                                env={**os.environ, "LC_ALL": "C.UTF-8"})
@@ -468,16 +478,29 @@ def tmux_panes() -> list:
             parts = line.split("|", 4)
             if len(parts) == 5 and parts[0].isdigit() and re.fullmatch(r"%\d+", parts[1]) and re.fullmatch(r"@\d+", parts[2]) \
                     and re.fullmatch(r"\$\d+", parts[3]):
-                panes.append({"socket": sock, "panePid": int(parts[0]), "pane": parts[1], "window": parts[2], "session": parts[3], "name": parts[4]})
+                panes.append({"socket": sock, "panePid": int(parts[0]), "pane": parts[1], "window": parts[2], "session": parts[3], "name": parts[4],
+                              "clients": clients.get(parts[4], [])})
     return panes
 
 
 def tmux_context(chain: list, panes: list):
     """The tmux pane a process runs in (verified by process ancestry, never by name or folder), else None."""
+    found = None
     for pane in panes:
         if pane["panePid"] in chain:
-            return pane
-    return None
+            if found is None:
+                found = dict(pane)
+            else:  # the same pane seen through a grouped session: collect its clients too
+                found["clients"] = found["clients"] + [c for c in pane["clients"] if c not in found["clients"]]
+    return found
+
+
+def client_chains(ctx) -> list:
+    """Process ancestry of the terminals attached to the session's tmux pane, so a window can be found for it."""
+    out = []
+    for cpid in (ctx or {}).get("clients", []):
+        out.extend(pid_chain(cpid))
+    return out
 
 
 def cmd_sessions():
@@ -502,14 +525,15 @@ def cmd_sessions():
                 "since": int(d.get("statusUpdatedAt") or d.get("updatedAt") or d.get("startedAt") or 0) / 1000,
                 "startedAt": int(d.get("startedAt") or 0) / 1000,
                 "version": d.get("version") or "",
-                "chain": pid_chain(pid),
                 "tmux": tmux_context(pid_chain(pid), panes),
+                "chain": pid_chain(pid),
                 "title": "", "prompt": "", "model": "", "modelName": "", "branch": "",
                 "context": 0, "tokens": 0, "cost": 0.0, "turns": 0, "agentCalls": 0,
                 "models": [], "sub": {"running": 0, "done": 0, "tokens": 0, "cost": 0, "active": []},
                 "spark": [0] * 30, "rate": 0,
                 "doing": None, "approval": None, "waitKind": "", "mode": "", "outdated": False,
             }
+            row["chain"] = row["chain"] + [p for p in client_chains(row["tmux"]) if p not in row["chain"]]
             tpath, pdir = find_transcript(sid, cwd)
             if tpath:
                 st = cache.get(tpath)
