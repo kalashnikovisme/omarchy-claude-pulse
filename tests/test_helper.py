@@ -294,3 +294,29 @@ class PinsTest(unittest.TestCase):
             self.assertEqual(run(d)["pins"], [])
             self.assertFalse(run("relative")["ok"])
             self.assertFalse(run("/definitely/not/here")["ok"])
+
+
+class TmuxContextTest(unittest.TestCase):
+    def test_pane_found_by_ancestry_not_by_name(self):
+        import shutil
+        import subprocess
+        import time as _t
+        if not shutil.which("tmux"):
+            self.skipTest("no tmux")
+        with tempfile.TemporaryDirectory() as d:
+            sock = os.path.join(d, "t.sock")
+            subprocess.run(["tmux", "-S", sock, "new-session", "-d", "-s", "same-name", "sleep 30"], check=True)
+            subprocess.run(["tmux", "-S", sock, "new-session", "-d", "-s", "same-name2", "sleep 30"], check=True)
+            _t.sleep(0.4)
+            os.environ["CLAUDE_PULSE_TMUX_SOCKETS"] = sock
+            try:
+                panes = H.tmux_panes()
+                self.assertEqual(len(panes), 2)
+                target = [p for p in panes if p["name"] == "same-name2"][0]
+                ctx = H.tmux_context([999999, target["panePid"], 1], panes)
+                self.assertEqual(ctx["name"], "same-name2")
+                self.assertIsNone(H.tmux_context([999999, 1], panes))
+                self.assertRegex(ctx["pane"], r"^%\d+$")
+            finally:
+                os.environ.pop("CLAUDE_PULSE_TMUX_SOCKETS")
+                subprocess.run(["tmux", "-S", sock, "kill-server"], capture_output=True)

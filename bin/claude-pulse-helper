@@ -448,9 +448,42 @@ def find_transcript(sid: str, cwd: str):
     return None, None
 
 
+def tmux_panes() -> list:
+    """Panes of every tmux server of this user: [{socket, panePid, pane, window, session, name}].
+    CLAUDE_PULSE_TMUX_SOCKETS (colon separated) overrides the socket search, for tests."""
+    import subprocess
+    env = os.environ.get("CLAUDE_PULSE_TMUX_SOCKETS")
+    socks = env.split(":") if env else glob.glob(os.path.join(os.environ.get("TMUX_TMPDIR") or "/tmp", f"tmux-{os.getuid()}", "*"))
+    fmt = "|".join("#{%s}" % k for k in ("pane_pid", "pane_id", "window_id", "session_id", "session_name"))
+    panes = []
+    for sock in socks:
+        try:
+            r = subprocess.run(["tmux", "-S", sock, "list-panes", "-a", "-F", fmt], capture_output=True, text=True, timeout=3,
+                               env={**os.environ, "LC_ALL": "C.UTF-8"})
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if r.returncode != 0:
+            continue
+        for line in r.stdout.splitlines():
+            parts = line.split("|", 4)
+            if len(parts) == 5 and parts[0].isdigit() and re.fullmatch(r"%\d+", parts[1]) and re.fullmatch(r"@\d+", parts[2]) \
+                    and re.fullmatch(r"\$\d+", parts[3]):
+                panes.append({"socket": sock, "panePid": int(parts[0]), "pane": parts[1], "window": parts[2], "session": parts[3], "name": parts[4]})
+    return panes
+
+
+def tmux_context(chain: list, panes: list):
+    """The tmux pane a process runs in (verified by process ancestry, never by name or folder), else None."""
+    for pane in panes:
+        if pane["panePid"] in chain:
+            return pane
+    return None
+
+
 def cmd_sessions():
     rows = []
     cache = ScanCache()
+    panes = tmux_panes()
     try:
         for path in glob.glob(os.path.join(SESSIONS_DIR, "*.json")):
             d = read_json(path)
@@ -470,6 +503,7 @@ def cmd_sessions():
                 "startedAt": int(d.get("startedAt") or 0) / 1000,
                 "version": d.get("version") or "",
                 "chain": pid_chain(pid),
+                "tmux": tmux_context(pid_chain(pid), panes),
                 "title": "", "prompt": "", "model": "", "modelName": "", "branch": "",
                 "context": 0, "tokens": 0, "cost": 0.0, "turns": 0, "agentCalls": 0,
                 "models": [], "sub": {"running": 0, "done": 0, "tokens": 0, "cost": 0, "active": []},
