@@ -964,7 +964,8 @@ def cmd_snapshot(skip=()):
     """Everything a remote client needs in one call, reusing the other commands (and their caches).
     `snapshot --skip scan` leaves the (slow) transcript scan out for clients that cache it themselves."""
     parts = (("sessions", cmd_sessions), ("usage", lambda: cmd_usage(False)), ("scan", cmd_scan),
-             ("jobs", cmd_jobs), ("health", cmd_health), ("status", cmd_status), ("version", cmd_version), ("pins", cmd_pins))
+             ("jobs", cmd_jobs), ("health", cmd_health), ("status", cmd_status), ("version", cmd_version), ("pins", cmd_pins),
+             ("inventory", cmd_inventory))
     snap = {"ok": True, "protocol": PROTOCOL, "now": time.time()}
     for key, fn in parts:
         if key in skip:

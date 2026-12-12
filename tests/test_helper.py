@@ -243,7 +243,7 @@ class SnapshotTest(unittest.TestCase):
     def test_snapshot_has_protocol_and_all_parts_even_when_one_fails(self):
         def boom():
             raise RuntimeError("offline")
-        saved = {n: getattr(H, n) for n in ("cmd_sessions", "cmd_usage", "cmd_scan", "cmd_jobs", "cmd_health", "cmd_status", "cmd_version", "cmd_pins")}
+        saved = {n: getattr(H, n) for n in ("cmd_sessions", "cmd_usage", "cmd_scan", "cmd_jobs", "cmd_health", "cmd_status", "cmd_version", "cmd_pins", "cmd_inventory")}
         try:
             for n in saved:
                 setattr(H, n, (lambda n=n: H.out({"ok": True, "part": n})) if n != "cmd_usage" else (lambda force=False: H.out({"ok": True, "part": "usage"})))
@@ -259,12 +259,12 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(snap["sessions"]["part"], "cmd_sessions")
         self.assertFalse(snap["status"]["ok"])
         self.assertIn("offline", snap["status"]["error"])
-        self.assertEqual({"sessions", "usage", "scan", "jobs", "health", "status", "version", "pins"} - set(snap), set())
+        self.assertEqual({"sessions", "usage", "scan", "jobs", "health", "status", "version", "pins", "inventory"} - set(snap), set())
 
 
 class SnapshotSkipTest(unittest.TestCase):
     def test_skip_leaves_the_part_out(self):
-        saved = {n: getattr(H, n) for n in ("cmd_sessions", "cmd_usage", "cmd_scan", "cmd_jobs", "cmd_health", "cmd_status", "cmd_version", "cmd_pins")}
+        saved = {n: getattr(H, n) for n in ("cmd_sessions", "cmd_usage", "cmd_scan", "cmd_jobs", "cmd_health", "cmd_status", "cmd_version", "cmd_pins", "cmd_inventory")}
         try:
             for n in saved:
                 setattr(H, n, (lambda force=False: H.out({"ok": True})) if n == "cmd_usage" else (lambda: H.out({"ok": True})))
