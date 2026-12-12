@@ -924,6 +924,27 @@ def cmd_inventory():
     out({"ok": True, "plugins": plugins, "skills": skills, "mcp": mcp})
 
 
+# ---------------------------------------------------------------- pinned projects
+
+PINS_FILE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"), "claude-pulse", "pins.json")
+
+
+def read_pins() -> list:
+    pins = read_json(PINS_FILE, [])
+    return [p for p in pins if isinstance(p, str) and p.startswith("/")] if isinstance(pins, list) else []
+
+
+def cmd_pins(toggle: str = ""):
+    """`pins` lists the pinned project folders (the same file the bar plugin keeps); `pins <folder>` toggles one."""
+    pins = read_pins()
+    if toggle:
+        if not toggle.startswith("/") or not os.path.isdir(toggle):
+            return out({"ok": False, "error": "not an existing absolute folder"})
+        pins = [p for p in pins if p != toggle] if toggle in pins else pins + [toggle]
+        write_json(PINS_FILE, pins)
+    out({"ok": True, "pins": pins})
+
+
 # ---------------------------------------------------------------- snapshot (for remote clients)
 
 # Version of the JSON contract of `snapshot`. Bump the number when a field is removed
@@ -943,7 +964,7 @@ def cmd_snapshot(skip=()):
     """Everything a remote client needs in one call, reusing the other commands (and their caches).
     `snapshot --skip scan` leaves the (slow) transcript scan out for clients that cache it themselves."""
     parts = (("sessions", cmd_sessions), ("usage", lambda: cmd_usage(False)), ("scan", cmd_scan),
-             ("jobs", cmd_jobs), ("health", cmd_health), ("status", cmd_status), ("version", cmd_version))
+             ("jobs", cmd_jobs), ("health", cmd_health), ("status", cmd_status), ("version", cmd_version), ("pins", cmd_pins))
     snap = {"ok": True, "protocol": PROTOCOL, "now": time.time()}
     for key, fn in parts:
         if key in skip:
@@ -984,10 +1005,12 @@ def main(argv):
             cmd_health()
         elif cmd == "snapshot":
             cmd_snapshot({a for a in argv[3:] if argv[2:3] == ["--skip"]} if len(argv) > 2 else ())
+        elif cmd == "pins":
+            cmd_pins(argv[2] if len(argv) > 2 else "")
         elif cmd == "protocol":
             out({"ok": True, "protocol": PROTOCOL})
         else:
-            out({"ok": False, "error": "usage: claude-pulse-helper sessions|scan|usage|status|inventory|jobs|version|health|snapshot|protocol"})
+            out({"ok": False, "error": "usage: claude-pulse-helper sessions|scan|usage|status|inventory|jobs|version|health|pins|snapshot|protocol"})
     except Exception as e:  # never break the bar: errors are data
         out({"ok": False, "error": f"{type(e).__name__}: {e}"})
     return 0
