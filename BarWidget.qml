@@ -54,7 +54,7 @@ BarWidget {
   readonly property bool soundsOn: flag("sounds", true)
   // Live tab order: "waiting" (waiting for you first) or "active" (working first).
   readonly property string liveOrder: String(setting("liveOrder", "waiting")).toLowerCase() === "active" ? "active" : "waiting"
-  onLiveOrderChanged: { sessions = Model.sortSessions(sessions, liveOrder); syncSessionRows(sessions) }
+  onLiveOrderChanged: { rawSessions = Model.sortSessions(rawSessions, liveOrder); syncSessionRows(sessions) }
   readonly property string soundFinished: String(setting("soundFinished", "claude"))
   readonly property string soundNeedsYou: String(setting("soundNeedsYou", "claude"))
   readonly property string soundWarning: String(setting("soundWarning", "claude"))
@@ -69,7 +69,11 @@ BarWidget {
   readonly property string home: Quickshell.env("HOME")
   readonly property string helper: Qt.resolvedUrl("bin/claude-pulse-helper").toString().replace("file://", "")
 
-  property var sessions: []
+  property var rawSessions: []
+  // Sessions sent to History from the Live tab: sessionId -> the `since` stamp they had.
+  // They stay out of Live until that stamp changes (the session did something).
+  property var parked: ({})
+  readonly property var sessions: rawSessions.filter(function(s) { return parked[s.sessionId] === undefined || parked[s.sessionId] !== s.since })
   // One row per session, kept in place between polls. Handing the Repeater a
   // new array every poll rebuilt every row, which made the hovered row and the
   // sparklines blink; the delegates look their data up by pid instead.
@@ -280,8 +284,8 @@ BarWidget {
     try { d = JSON.parse(text) } catch (e) { return }
     if (!d || !d.ok) return
     var list = Model.sortSessions(d.sessions || [], liveOrder)
-    sessions = list
-    syncSessionRows(list)
+    rawSessions = list
+    syncSessionRows(sessions)
     var focusedPid = 0
     var act = Hyprland.activeToplevel
     if (act && act.lastIpcObject) focusedPid = Number(act.lastIpcObject.pid) || 0
@@ -558,6 +562,16 @@ BarWidget {
             : ["omarchy-launch-editor", cwd]
     Quickshell.execDetached(cmd)
     close()
+  }
+
+  // ---- send a session to History until it does something again
+  function parkSession(s) {
+    if (!s || !s.sessionId) return
+    var next = Object.assign({}, parked)
+    next[s.sessionId] = s.since
+    parked = next
+    syncSessionRows(sessions)
+    if (selected >= sessions.length) selected = sessions.length - 1
   }
 
   // ---- pins: ~/.local/state/claude-pulse/pins.json
@@ -2702,6 +2716,7 @@ BarWidget {
             RowAction { glyph: "\u{f0a1e}"; hint: "Open in editor"; onClicked: root.openEditor(sr.s.cwd) }
             RowAction { glyph: root.isPinned(sr.s.cwd) ? "\u{f0403}" : "\u{f0931}"; hint: root.isPinned(sr.s.cwd) ? "Unpin project" : "Pin project"; onClicked: root.togglePin(sr.s.cwd) }
             RowAction { glyph: "\u{f0415}"; hint: "New session here"; onClicked: root.openLauncher(sr.s.cwd) }
+            RowAction { glyph: "\u{f02da}"; hint: "Send to History until it acts again"; onClicked: root.parkSession(sr.s) }
             RowAction { glyph: "\u{f0b2a}"; hint: "Go to terminal"; onClicked: root.focusSession(sr.s) }
           }
         }
