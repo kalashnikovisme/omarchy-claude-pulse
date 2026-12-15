@@ -960,6 +960,21 @@ def capture(fn, *args):
     return json.loads(buf.getvalue() or "null")
 
 
+PARKED_FILE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"), "claude-pulse", "parked.json")
+
+
+def drop_parked(snap: dict) -> None:
+    """Sessions sent to History in the bar plugin stay out of the snapshot until they act again,
+    so a remote client lists exactly what the bar's Live tab lists."""
+    parked = read_json(PARKED_FILE, {})
+    block = snap.get("sessions")
+    if not isinstance(parked, dict) or not isinstance(block, dict):
+        return
+    rows = block.get("sessions")
+    if isinstance(rows, list):
+        block["sessions"] = [r for r in rows if not (r.get("sessionId") in parked and parked[r.get("sessionId")] == r.get("since"))]
+
+
 def cmd_snapshot(skip=()):
     """Everything a remote client needs in one call, reusing the other commands (and their caches).
     `snapshot --skip scan` leaves the (slow) transcript scan out for clients that cache it themselves."""
@@ -974,6 +989,7 @@ def cmd_snapshot(skip=()):
             snap[key] = capture(fn)
         except Exception as e:  # one failing part must not hide the others
             snap[key] = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    drop_parked(snap)
     out(snap)
 
 
